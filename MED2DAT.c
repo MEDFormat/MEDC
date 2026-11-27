@@ -3,332 +3,200 @@
 // Written by Matt Stead
 // Copyright Dark Horse Neuro Inc, 2020
 
+// A second program with the MED library (m13), after MED2RAW.c. It writes a session's time series channels over a slice to one file,
+// <output_directory>/<session name>.dat: 2-byte signed integers (machine byte order), interleaved - every channel's first sample, then
+// every channel's second sample, and so on. Each value is the stored sample x UV_DAT_CONVERSION_FACTOR, rounded, held to +-32767.
+// Where MED2RAW walks segments itself, MED2DAT lets the library's data matrix do the work: it reads, interleaves, scales, converts to
+// 2-byte integers, resamples channels to one rate when their rates differ, and filters if asked.
+//
+// Build: as MED2RAW (README.md): the "link:" line build_medlib prints, with MED2DAT.c in place of your_program.c.
+//
+// Usage: MED2DAT MED_directory [output_directory] [start_time] [end_time] [start_samp_num] [end_samp_num] [password] [samp_num_ref_chan] [highpass_cutoff (Hz)]
+//   the first 8 arguments as for MED2RAW (samp_num_ref_chan = the index channel); highpass_cutoff: a highpass filter at that
+//   frequency (0 or not given: none)
 
-#include "medlib_m12.h"
 
+#include "medlib_m13.h"
 
-#ifndef MAX_CHANNELS
-	#define MAX_CHANNELS	512
+#define UV_DAT_CONVERSION_FACTOR	((sf8) 5.128205316306578)  // uV to DAT native amplitude
+#define MED2DAT_VER_MAJOR		((ui1) 1)
+#define MED2DAT_VER_MINOR		((ui1) 2)
+#ifndef WINDOW_SECONDS
+	#define WINDOW_SECONDS		60  // the session is read a window at a time: memory stays small whatever its length
 #endif
-#define UV_DAT_CONVERSION_FACTOR	((sf8) 5.128205316306578)  // µV to DAT native amplitude
-#define LS_MED2DAT_VER_MAJOR		((ui1) 1)
-#define LS_MED2DAT_VER_MINOR		((ui1) 1)
 
 
-int main(int argc, char *argv[])
+// one slice argument: not given or "" -> no_entry; the word ("start" / "end") -> word_value; else the number it holds
+static si8	slice_arg(si4 argc, si1 **argv, si4 i, const si1 *word, si8 word_value, si8 no_entry)
 {
-	TERN_m12				use_matrix;
-	si1					out_dir[FULL_FILE_NAME_BYTES_m12], out_file[FULL_FILE_NAME_BYTES_m12], *password, *end_ptr;
-	si2					*out_arr;
-	si4					n_channels, seg_idx, list_len, prog_loop_ctr;
-	ui8					flags, dm_flags;
-	si8					i, j, k, m, samps_per_min, n_samps, n_segs, slice_end_samp, start_samp, end_samp, total_samps, span;
-	sf8					tmp_sf8, out_fs, goal_samps, progress, highpass_cutoff, *tx, *qx, *sf8_p1, *sf8_p2, *last_avgs, diff, inc;
-	void					*file_list;
-	FILE					*out_fp;
-	SESSION_m12				*sess;
-	CHANNEL_m12				*chan;
-	SEGMENT_m12				*seg;
-	CMP_PROCESSING_STRUCT_m12		*cps;
-	TIME_SLICE_m12				*slice, local_slice;
-	DATA_MATRIX_m12				*dm;
-	
-	
-	// NOTE: in MacOS & Linux change resource limits before calling any functions that use system resources (e.g. printf())
-	PROC_adjust_open_file_limit_m12(MAX_OPEN_FILES_m12(MAX_CHANNELS, 1), TRUE_m12);
-	
-	// command format output
-	if (argc == 2) {
-		if (strcmp(argv[1], "-command_format") == 0) {
-			fprintf(stderr, "arg: MED_directory (dir) (it)\narg: output_directory (dir) (opt)\narg: start_time (int) (opt)\narg: end_time (int) (opt)\narg: start_samp_num (int) (opt)\narg: end_samp_num (int) (opt)\narg: password (str) (opt)\narg: samp_num_ref_chan (str) (opt)\narg: highpass_cutoff (float) (opt)\nver: %hhu.%hhu\n", LS_MED2DAT_VER_MAJOR, LS_MED2DAT_VER_MINOR);
-			return(0);
-		}
-	}
-	
-	// initialize library
-	G_initialize_medlib_m12(FALSE_m12, FALSE_m12);
-	
-	// usage
-	if (argc < 2 || argc > 10) {
-		G_extract_path_parts_m12(argv[0], NULL, out_dir, NULL);
-		printf_m12("%c\n\t%s version %hhu.%hhu\n\n\tUSAGE: %s MED_directory (multiple w/ regex) [output_directory]  [start_time] [end_time] [start_samp_num] [end_samp_num] [password] [samp_num_ref_chan] [highpass_cutoff (Hz)]\n\n", 7, out_dir, LS_MED2DAT_VER_MAJOR, LS_MED2DAT_VER_MINOR, argv[0]);
-		exit_m12(0);
+	si1	*end;
+	si8	value;
+
+	if (i >= argc || *argv[i] == 0)
+		return(no_entry);
+	if (strcmp(argv[i], word) == 0)
+		return(word_value);
+	value = (si8) strtoll(argv[i], &end, 10);  // strtoll(): times need 64 bits (a long has 32 on Windows)
+	return((end == argv[i]) ? no_entry : value);
+}
+
+// on a failure: print the error the library stored, then stop (the operating system frees what is left)
+static si4	stop(const si1 *what, const si1 *path)
+{
+	E_REPORT_m13	err;
+
+	G_error_report_m13(&err);
+	printf_m13("MED2DAT: %s %s: %s\n", what, path, err.message);
+	G_clear_error_m13();  // reported: without this the library would report it again at exit
+	G_free_globals_m13(TRUE_m13);
+	return(1);
+}
+
+
+si4	main(si4 argc, si1 **argv)
+{
+	const si1		*session_path, *out_dir, *password;
+	si1			app_name[NAME_BYTES_m13], idx_chan_name[NAME_BYTES_m13], out_file[PATH_BYTES_m13];
+	tern			by_time;
+	ui8			dm_flags;
+	si8			first, last, step, w, w_end, total_samps;
+	sf8			highpass_cutoff, out_fs, progress;
+	FILE			*out_fp;
+	SESS_m13		*sess;
+	SLICE_m13		slice, window;
+	ACTIVE_CHANNELS_m13	*active;
+	DATA_MATRIX_m13		*dm, *result;
+	PASSWORD_INFO_m13	pw_info;
+
+	// "-command_format": the argument list, for a program that launches this one (the library is not started yet: plain fprintf())
+	if (argc == 2 && strcmp(argv[1], "-command_format") == 0) {
+		fprintf(stderr, "arg: MED_directory (dir) (it)\narg: output_directory (dir) (opt)\narg: start_time (int) (opt)\narg: end_time (int) (opt)\narg: start_samp_num (int) (opt)\narg: end_samp_num (int) (opt)\narg: password (str) (opt)\narg: samp_num_ref_chan (str) (opt)\narg: highpass_cutoff (float) (opt)\nver: %hhu.%hhu\n", MED2DAT_VER_MAJOR, MED2DAT_VER_MINOR);
+		return(0);
 	}
 
-	// increase process priority
-	PROC_increase_process_priority_m12(TRUE_m12, TRUE_m12, argv[0], 10.0);  // 10 second timeout on password entry
-	
-	// initialize time slice
-	slice = &local_slice;
-	G_initialize_time_slice_m12(slice);
-	
-	// input file list
-	file_list = (void *) argv[1];
-	list_len = 0;
-	
-	// output directory
-	if (argc >= 3)
-		strcpy(out_dir, argv[2]);
-	else
-		getcwd_m12(out_dir, FULL_FILE_NAME_BYTES_m12);
-	
-	// start time
-	if (argc >= 4) {
-		if (*argv[3]) {
-			if ((strcmp(argv[3], "start")) == 0) {
-				slice->start_time = BEGINNING_OF_TIME_m12;
-			} else {
-				slice->start_time = (si8) strtol(argv[3], &end_ptr, 10);
-				if (end_ptr == argv[3])
-					slice->start_time = UUTC_NO_ENTRY_m12;
-			}
-		}
+	// 1. Start the library (see MED2RAW.c: by default a failed call returns its failure value and stores an error)
+	if (G_init_medlib_m13(FALSE_m13, argv[0], MED2DAT_VER_MAJOR, MED2DAT_VER_MINOR) != TRUE_m13)
+		return(1);
+	if (argc < 2 || argc > 10) {
+		G_path_parts_m13(argv[0], NULL, app_name, NULL);
+		printf_m13("\n\t%s version %hhu.%hhu\n\n\tUSAGE: %s MED_directory (several, or a regex) [output_directory] [start_time] [end_time] [start_samp_num] [end_samp_num] [password] [samp_num_ref_chan] [highpass_cutoff (Hz)]\n\n", app_name, MED2DAT_VER_MAJOR, MED2DAT_VER_MINOR, app_name);
+		G_free_globals_m13(TRUE_m13);
+		return(0);
 	}
-	
-	// end time
-	if (argc >= 5) {
-		if (*argv[4]) {
-			if ((strcmp(argv[4], "end")) == 0) {
-				slice->end_time = END_OF_TIME_m12;
-			} else {
-				slice->end_time = (si8) strtol(argv[4], &end_ptr, 10);
-				if (end_ptr == argv[4])
-					slice->end_time = UUTC_NO_ENTRY_m12;
-			}
-		}
+
+	// optional: a higher priority for this process (capped by the rc file's "Priority Ceiling"; on macOS a raise needs root)
+	PROC_set_process_priority_m13(PROC_HIGH_PRIORITY_m13);
+
+	// 2. The arguments
+	session_path = argv[1];
+	out_dir = (argc > 2 && *argv[2]) ? argv[2] : ".";
+	password = (argc > 7 && *argv[7]) ? argv[7] : NULL;
+	*idx_chan_name = 0;
+	if (argc > 8 && *argv[8])
+		G_path_parts_m13(argv[8], NULL, idx_chan_name, NULL);
+	highpass_cutoff = (argc > 9) ? strtod(argv[9], NULL) : (sf8) 0.0;
+	if (highpass_cutoff < (sf8) 0.0)
+		highpass_cutoff = (sf8) 0.0;
+
+	// 3. The slice (as in MED2RAW.c: all "no entry" is the whole session; a time pair or a sample-number pair narrows it)
+	G_init_slice_m13(&slice);
+	slice.start_time = slice_arg(argc, argv, 3, "start", BEGINNING_OF_TIME_m13, UUTC_NO_ENTRY_m13);
+	slice.end_time = slice_arg(argc, argv, 4, "end", END_OF_TIME_m13, UUTC_NO_ENTRY_m13);
+	slice.start_samp_num = slice_arg(argc, argv, 5, "start", BEGINNING_OF_SAMPLE_NUMBERS_m13, SAMPLE_NUMBER_NO_ENTRY_m13);
+	slice.end_samp_num = slice_arg(argc, argv, 6, "end", END_OF_SAMPLE_NUMBERS_m13, SAMPLE_NUMBER_NO_ENTRY_m13);
+
+	// 4. A password? (as in MED2RAW.c)
+	if (password == NULL && G_password_info_m13(session_path, NULL, &pw_info) == TRUE_m13 && pw_info.encrypted == TRUE_m13) {
+		printf_m13("MED2DAT: %s is password protected: give the password as the 7th argument\n", session_path);
+		if (*pw_info.level_1_password_hint)
+			printf_m13("password hint: %s\n", pw_info.level_1_password_hint);
+		G_free_globals_m13(TRUE_m13);
+		return(1);
 	}
-	
-	// start sample number
-	if (argc >= 6) {
-		if (*argv[5]) {
-			if ((strcmp(argv[5], "start")) == 0) {
-				slice->start_sample_number = BEGINNING_OF_SAMPLE_NUMBERS_m12;
-			} else {
-				slice->start_sample_number = (si8) strtol(argv[5], &end_ptr, 10);
-				if (end_ptr == argv[5])
-					slice->start_sample_number = SAMPLE_NUMBER_NO_ENTRY_m12;
-			}
-		}
-	}
-	
-	// end sample number
-	if (argc >= 7) {
-		if (*argv[6]) {  // LINUX strtol() returns zero for a zero-length string and does not set errno for EINVAL
-			if ((strcmp(argv[6], "end")) == 0)
-				slice->end_sample_number = END_OF_SAMPLE_NUMBERS_m12;
-			else {
-				slice->end_sample_number = (si8) strtol(argv[6], &end_ptr, 10);
-				if (end_ptr == argv[6])
-					slice->end_sample_number = SAMPLE_NUMBER_NO_ENTRY_m12;
-			}
-		}
-	}
-	
-	// password
-	password = NULL;
-	if (argc >= 8)
-		password = argv[7];
-	
-	// sample number reference channel name (base name only)
-	if (argc >= 9)
-		strcpy(globals_m12->reference_channel_name, argv[8]);
-	
-	// highpass cutoff
-	highpass_cutoff = (sf8) 0.0;
-	if (argc == 10) {
-		highpass_cutoff = strtod(argv[9], &end_ptr);
-		if (end_ptr == argv[9] || highpass_cutoff < (sf8) 0.0)
-			highpass_cutoff = (sf8) 0.0;
-	}
-	
-	// open session
-	flags = LH_INCLUDE_TIME_SERIES_CHANNELS_m12 | LH_READ_SLICE_SEGMENT_DATA_m12 | LH_MAP_ALL_SEGMENTS_m12;
-	sess = G_open_session_m12(NULL, slice, file_list, list_len, flags, password);
+	G_clear_error_m13();
+
+	// 5. Open the session: its channels and the segments in the slice, but no samples yet (the data matrix reads them, window by
+	//    window). Video channels are left out. The open fills in the slice in the kind it was given: times, or sample numbers
+	//    (both for the whole session).
+	sess = G_open_session_m13(NULL, &slice, (void *) session_path, 0, LH_EXCLUDE_VID_CHANS_m13 | LH_READ_SLICE_SEG_DATA_m13, password, idx_chan_name);
 	if (sess == NULL)
-		G_error_message_m12("%s(): error opening session\n", __FUNCTION__);
-	slice = &sess->time_slice;
-	n_channels = sess->number_of_time_series_channels;
-	out_fs = globals_m12->maximum_time_series_frequency;
-	
-	// use matrix for variable sampling frequency
-	out_arr = NULL;
-	dm = NULL;
-	if (globals_m12->time_series_frequencies_vary == TRUE_m12) {
-		use_matrix = TRUE_m12;
-		if (slice->start_time == UUTC_NO_ENTRY_m12) {
-			slice->start_time = G_uutc_for_sample_number_m12((LEVEL_HEADER_m12 *) sess, slice->start_sample_number, FIND_START_m12);
-			slice->start_sample_number = SAMPLE_NUMBER_NO_ENTRY_m12;
-			slice->end_time = G_uutc_for_sample_number_m12((LEVEL_HEADER_m12 *) sess, slice->end_sample_number, FIND_END_m12);
-			slice->end_sample_number = SAMPLE_NUMBER_NO_ENTRY_m12;
-		}
-		G_change_reference_channel_m12(sess, NULL, NULL, HIGHEST_RATE_TIME_SERIES_CHANNEL_m12);
-		dm_flags = DM_SCALE_m12 | DM_EXTMD_SAMP_COUNT_m12 | DM_EXTMD_ABSOLUTE_LIMITS_m12 | DM_INTRP_UP_MAKIMA_DN_LINEAR_m12;
-		if (highpass_cutoff == (sf8) 0.0) {
-			dm_flags |= (DM_TYPE_SI2_m12 | DM_FMT_SAMPLE_MAJOR_m12);
-		} else {
-			dm_flags |= (DM_TYPE_SF8_m12 | DM_FMT_CHANNEL_MAJOR_m12);
-			out_arr = (si2 *) malloc_m12((size_t) n_channels * sizeof(si2), __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-		}
-		G_warning_message_m12("Variable sampling frequencies => progress updates may be slow\n");
+		return(stop("cannot open", session_path));
+	if (sess->slice.start_seg_num < 1) {  // a part of the session with no data: the session comes back empty
+		printf_m13("MED2DAT: no samples in that part of %s\n", session_path);
+		G_free_session_m13((void *) &sess);
+		G_free_globals_m13(TRUE_m13);
+		return(0);
+	}
+
+	// 6. The output rate: the highest of the channels' rates. G_rates_vary_m13() finds the active channels' rates (a read does this
+	//    itself; an open does not) and keeps them in the session's process globals, with the index channel's rate.
+	if (G_rates_vary_m13(sess) == TRUE_m13)
+		printf_m13("MED2DAT: sampling frequencies vary: every channel is resampled to the highest\n");
+	active = &G_proc_globs_m13(sess)->active_channels;
+	out_fs = active->maximum_sampling_frequency;
+
+	// 7. The output file, named for the session's directory (a channel list may be a subset of the session: e.g. just the micros)
+	snprintf_m13(out_file, PATH_BYTES_m13, "%s/%s.dat", out_dir, G_proc_globs_m13(sess)->current_session.fs_name);
+	out_fp = fopen_m13(out_file, "w");
+	if (out_fp == NULL)
+		return(stop("cannot open", out_file));
+
+	// 8. Read & write a window at a time, the window in the slice's own kind: WINDOW_SECONDS of time, or that span in samples of
+	//    the index channel. Each call gives one window as a matrix of 2-byte integers in sample-major order (all channels' first
+	//    sample, then all channels' second ...) - the .dat layout - scaled by UV_DAT_CONVERSION_FACTOR, at out_fs. The varargs:
+	//    sample count (0: set by the rate), rate, flags, scale, highpass cutoff, (unused) second cutoff - exactly these types.
+	by_time = (sess->slice.start_time != UUTC_NO_ENTRY_m13) ? TRUE_m13 : FALSE_m13;
+	if (by_time == TRUE_m13) {
+		first = sess->slice.start_time;
+		last = sess->slice.end_time;
+		step = (si8) WINDOW_SECONDS * (si8) 1000000;  // microseconds
 	} else {
-		use_matrix = FALSE_m12;
-		out_arr = (si2 *) malloc_m12((size_t) n_channels * sizeof(si2), __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
+		first = sess->slice.start_samp_num;
+		last = sess->slice.end_samp_num;
+		step = (si8) round((sf8) WINDOW_SECONDS * active->index_channel_rate);
 	}
-	
-	// set up for write out
-	sprintf_m12(out_file, "%s/%s.dat", out_dir, globals_m12->fs_session_name);  // these can be subsets (e.g. just the micros), so use FS name
-	out_fp = fopen_m12(out_file, "w", __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-	
-	// read session in one minute segments
-	if (slice->start_sample_number == SAMPLE_NUMBER_NO_ENTRY_m12) {
-		slice->start_sample_number = G_sample_number_for_uutc_m12((LEVEL_HEADER_m12 *) sess, slice->start_time, FIND_CURRENT_m12);
-		slice->end_sample_number = G_sample_number_for_uutc_m12((LEVEL_HEADER_m12 *) sess, slice->end_time, FIND_CURRENT_m12);
-	}
-	goal_samps = (sf8) TIME_SLICE_SAMPLE_COUNT_m12(slice);;
-	slice_end_samp = slice->end_sample_number;
-	samps_per_min = (si8) (out_fs * (sf8) 60.0);
-	qx = tx = NULL;
-	if (highpass_cutoff > (sf8) 0.0) {
-		qx = (sf8 *) malloc_m12((size_t) samps_per_min * sizeof(sf8), __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-		if (use_matrix == FALSE_m12)
-			tx = (sf8 *) malloc_m12((size_t) samps_per_min * sizeof(sf8), __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-		span = (si8) round(out_fs / highpass_cutoff);
-		if (span > samps_per_min) {
-			span = samps_per_min;
-			G_warning_message_m12("Highpass cutoff too low => changed to %lf Hz\n", out_fs / (sf8) span);
-		}
-		last_avgs = (sf8 *) malloc_m12((size_t) n_channels * sizeof(sf8), __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-	}
-	start_samp = slice->start_sample_number;
-	end_samp = start_samp + samps_per_min - 1;
-	progress = 0.0;
+	if (highpass_cutoff > (sf8) 0.0)  // a filter needs the samples on both sides of each one: filter the whole slice as one window,
+		step = last - first + 1;  // so no window edge shows in the output (it needs memory for the whole slice: ~ channels x samples x 8 bytes)
+	dm_flags = DM_TYPE_SI2_m13 | DM_FMT_SAMPLE_MAJOR_m13 | DM_EXTMD_SAMP_FREQ_m13 | DM_EXTMD_ABSOLUTE_LIMITS_m13 | DM_SCALE_m13 | DM_INTRP_UP_MAKIMA_DN_LINEAR_m13;
+	if (highpass_cutoff > (sf8) 0.0)
+		dm_flags |= DM_FILT_HIGHPASS_m13;
+	dm = NULL;  // the first call allocates the matrix; later calls reuse it
 	total_samps = 0;
-	printf_m12("\nReading MED data ...\n\nProgress: 0.00%%   ");  fflush(stdout);
-	while (start_samp <= slice_end_samp) {
-		slice->start_time = slice->end_time = UUTC_NO_ENTRY_m12;  // use indices
-		slice->start_sample_number = start_samp;
-		slice->end_sample_number = end_samp;
-		slice->number_of_segments = UNKNOWN_m12;
-		if (use_matrix == TRUE_m12) {
-			if (dm == NULL)
-				dm = DM_get_matrix_m12(dm, sess, NULL, TRUE_m12, samps_per_min, (sf8) 0.0, dm_flags, UV_DAT_CONVERSION_FACTOR, (sf8) 0.0, (sf8) 0.0);
-			else
-				dm = DM_get_matrix_m12(dm, sess, NULL, FALSE_m12);
-			if (dm == NULL)
-				G_error_message_m12("%s(): error generating matrix\n", __FUNCTION__);
-			if (highpass_cutoff > (sf8) 0.0) {
-				sf8_p1 = (sf8 *) dm->data;
-				for (i = 0; i < n_channels; ++i) {  // filter sf8s, & subtract from samples in matrix
-					FILT_moving_average_m12(sf8_p1, qx, dm->sample_count, span, FILT_EXTRAPOLATE_m12);
-					// matrix read will update session sample numbers to SAMPLE_NUMBER_NO_ENTRY_m12 in variable sampling frequency sessions
-					if (start_samp > globals_m12->reference_channel->time_slice.start_sample_number) {  // smooth tail from last window to this one
-						diff = qx[0] - last_avgs[i];
-						last_avgs[i] = qx[dm->sample_count - 1];
-						inc = diff / (sf8) (span / 2);
-						for (j = 0; j < (span / 2); ++j)
-							qx[j] -= (diff -= inc);
-					}
-					sf8_p2 = qx;
-					for (j = dm->sample_count; j--;)
-						*sf8_p1++ -= *sf8_p2++;
-				}
-				for (i = 0; i < dm->sample_count; ++i) {  // convert to si2s & interleave
-					sf8_p1 = (sf8 *) dm->data + i;
-					for (j = 0; j < n_channels; ++j) {
-						tmp_sf8 = *sf8_p1;
-						if (tmp_sf8 >= (sf8) POS_INF_SI2_m12)  // 0x7FFF
-							out_arr[j] = POS_INF_SI2_m12;
-						else if (tmp_sf8 <= (sf8) NEG_INF_SI2_m12)  // 0x8001
-							out_arr[j] = NEG_INF_SI2_m12;
-						else
-							out_arr[j] = (si2) round(tmp_sf8);
-						sf8_p1 += dm->sample_count;
-					}
-					fwrite_m12(out_arr, sizeof(si2), n_channels, out_fp, out_file, __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-				}
-			} else {
-				fwrite_m12(dm->data, sizeof(si2), n_channels * dm->sample_count, out_fp, out_file, __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-			}
-			total_samps += dm->sample_count;
-			progress = (sf8) (total_samps * 100) / goal_samps;
-			printf_m12("\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bProgress: %0.2lf%%   ", progress);
-			fflush(stdout);
-		} else {  // use_matrix == FALSE_m12
-			sess = G_read_session_m12(sess, slice);
-			if (sess == NULL)
-				G_error_message_m12("%s(): error reading session\n", __FUNCTION__);
-			
-			// interleave & write out
-			seg_idx = G_get_segment_index_m12(slice->start_segment_number);
-			n_segs = slice->number_of_segments;
-			chan = sess->time_series_channels[0];
-			for (i = 0, j = seg_idx; i < n_segs; ++i, ++j) {
-				seg = chan->segments[j];  // first channel
-				n_samps = TIME_SLICE_SAMPLE_COUNT_S_m12(seg->time_slice);  // assuming same number of samples per segment here
-				if (highpass_cutoff > (sf8) 0.0) {  // highpass filter
-					for (k = 0; k < n_channels; ++k) {
-						seg = sess->time_series_channels[k]->segments[j];
-						cps = seg->time_series_data_fps->parameters.cps;
-						CMP_si4_to_sf8_m12(cps->decompressed_data, tx, n_samps);
-						FILT_moving_average_m12(tx, qx, n_samps, span, FILT_EXTRAPOLATE_m12);
-						if (start_samp > slice->start_sample_number) {  // smooth tail from last window to this one
-							diff = qx[0] - last_avgs[i];
-							last_avgs[i] = qx[dm->sample_count - 1];
-							inc = diff / (sf8) (span / 2);
-							for (j = 0; j < (span / 2); ++j)
-								qx[j] -= (diff -= inc);
-						}
-						sf8_p1 = tx;
-						sf8_p2 = qx;
-						for (m = n_samps; m--;)
-							*sf8_p1++ -=  *sf8_p2++;
-						CMP_sf8_to_si4_m12(tx, cps->decompressed_data, n_samps);
-					}
-				}
-				for (prog_loop_ctr = k = 0; k < n_samps; ++k) {
-					for (m = 0; m < n_channels; ++m) {
-						seg = sess->time_series_channels[m]->segments[j];
-						cps = seg->time_series_data_fps->parameters.cps;
-						tmp_sf8 = (sf8) cps->decompressed_data[k] * UV_DAT_CONVERSION_FACTOR;
-						if (tmp_sf8 >= (sf8) POS_INF_SI2_m12)  // 0x7FFF
-							out_arr[m] = POS_INF_SI2_m12;
-						else if (tmp_sf8 <= (sf8) NEG_INF_SI2_m12)  // 0x8001
-							out_arr[m] = NEG_INF_SI2_m12;
-						else
-							out_arr[m] = (si2) round(tmp_sf8);
-					}
-					fwrite_m12(out_arr, sizeof(si2), n_channels, out_fp, out_file, __FUNCTION__, USE_GLOBAL_BEHAVIOR_m12);
-					if (++prog_loop_ctr == 100) {
-						progress = (sf8) ((total_samps + k) * 100) / goal_samps;
-						printf_m12("\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bProgress: %0.2lf%%   ", progress);
-						fflush(stdout);
-						prog_loop_ctr = 0;
-					}
-				}
-				total_samps += n_samps;
-			}
+	for (w = first; w <= last; w += step) {
+		w_end = w + step - 1;  // inclusive, like every slice end
+		if (w_end > last)
+			w_end = last;
+		G_init_slice_m13(&window);
+		if (by_time == TRUE_m13) {
+			window.start_time = w;
+			window.end_time = w_end;
+		} else {
+			window.start_samp_num = w;
+			window.end_samp_num = w_end;
 		}
-		start_samp += samps_per_min;
-		end_samp += samps_per_min;
+		result = DM_get_matrix_m13(dm, sess, &window, (si4) TRUE_m13, (si8) 0, out_fs, dm_flags, UV_DAT_CONVERSION_FACTOR, highpass_cutoff, (sf8) 0.0);
+		if (result == NULL) {
+			if (G_error_report_m13(NULL) == E_NONE_m13)  // NULL with no error: no samples in this window (a gap in the recording)
+				continue;
+			fclose_m13(out_fp);
+			return(stop("cannot read", session_path));
+		}
+		dm = result;
+		if (fwrite_m13(dm->data, (si8) sizeof(si2), (ui8) (dm->channel_count * dm->sample_count), out_fp) != dm->channel_count * dm->sample_count) {
+			fclose_m13(out_fp);
+			return(stop("cannot write", out_file));
+		}
+		total_samps += dm->sample_count;
+		progress = (sf8) (w_end - first + 1) * 100.0 / (sf8) (last - first + 1);
+		printf_m13("\rProgress: %5.1f%%", progress);
 	}
-	fclose(out_fp);
-	printf_m12("\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bProgress: 100.00%%\n\n");
-	
-	printf_m12("number of channels: %ld\nsampling frequency: %d\noutput samples: %ld\n\n", n_channels, (si4) out_fs, total_samps);
-	
-	// clean up
-	G_free_session_m12(sess, TRUE_m12);
+	fclose_m13(out_fp);
+	printf_m13("\n\nnumber of channels: %d\nsampling frequency: %.1f Hz\noutput samples: %ld\n\n", sess->n_ts_chans, out_fs, total_samps);
+
+	// 9. Free the matrix, the session, then the library
 	if (dm != NULL)
-		DM_free_matrix_m12(dm, TRUE_m12);
-	if (out_arr != NULL)
-		free_m12((void *) out_arr, __FUNCTION__);
-	if (qx != NULL)
-		free_m12((void *) qx, __FUNCTION__);
-	if (tx != NULL)
-		free_m12((void *) tx, __FUNCTION__);
-	if (last_avgs != NULL)
-		free_m12((void *) last_avgs, __FUNCTION__);
-	G_free_globals_m12(TRUE_m12);
-	
+		DM_free_matrix_m13(&dm, TRUE_m13);  // TRUE_m13: the matrix itself too (a DM_get_matrix_m13() allocation); sets dm to NULL
+	G_free_session_m13((void *) &sess);
+	G_free_globals_m13(TRUE_m13);
 	return(0);
 }
