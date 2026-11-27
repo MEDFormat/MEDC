@@ -3,6 +3,8 @@ MED Format C library and documentation
 
 For more information about MED, see medformat.org
 
+m13: build the library with build_medlib.sh (macOS, Linux) or build_medlib.bat (Windows); BUILD.md says how.
+
 Edit targets_m12.h to set the target operating system, and if appropriate, target application.
 Currently, Postgres & Matlab are the only supported target applications.
 
