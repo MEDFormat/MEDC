@@ -405,6 +405,10 @@ tern	REC_show_Sgmt_type_m13(REC_HDR_m13 *record_header, void *level_header)  // 
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Sgmt_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): Sgmt record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Sgmt_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		Sgmt_v10 = (REC_Sgmt_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 
 		STR_time_m13(level_header, Sgmt_v10->end_time, time_str, TRUE_m13, FALSE_m13, FALSE_m13);
@@ -439,8 +443,8 @@ tern	REC_show_Sgmt_type_m13(REC_HDR_m13 *record_header, void *level_header)  // 
 			printf_m13("Rate: %lf\n", Sgmt_v10->rate);
 		if (record_header->total_record_bytes > (REC_HDR_BYTES_m13 + REC_Sgmt_v10_BYTES_m13)) {
 			segment_description = (si1 *) Sgmt_v10 + REC_Sgmt_v10_DESCRIPTION_OFFSET_m13;
-			if (*segment_description)
-				printf_m13("Segment Description: %s\n", segment_description);
+			if (*segment_description)  // the text runs to the record's end
+				printf_m13("Segment Description: %.*s\n", (si4) (record_header->total_record_bytes - (REC_HDR_BYTES_m13 + REC_Sgmt_v10_DESCRIPTION_OFFSET_m13)), segment_description);
 			else
 				printf_m13("Segment Description: no entry\n");
 		} else {
@@ -449,6 +453,10 @@ tern	REC_show_Sgmt_type_m13(REC_HDR_m13 *record_header, void *level_header)  // 
 	}
 	// Version 1.1
 	else if (record_header->version_major == 1 && record_header->version_minor == 1) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Sgmt_v11_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): Sgmt record of %u bytes - version 1.1 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Sgmt_v11_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		Sgmt_v11 = (REC_Sgmt_v11_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 
 		STR_time_m13(level_header, Sgmt_v11->end_time, time_str, TRUE_m13, FALSE_m13, FALSE_m13);
@@ -473,8 +481,8 @@ tern	REC_show_Sgmt_type_m13(REC_HDR_m13 *record_header, void *level_header)  // 
 			printf_m13("Rate: %f\n", Sgmt_v11->rate);
 		if (record_header->total_record_bytes > (REC_HDR_BYTES_m13 + REC_Sgmt_v11_BYTES_m13)) {
 			segment_description = (si1 *) Sgmt_v11 + REC_Sgmt_v11_DESCRIPTION_OFFSET_m13;
-			if (*segment_description)
-				printf_m13("Segment Description: %s\n", segment_description);
+			if (*segment_description)  // the text runs to the record's end
+				printf_m13("Segment Description: %.*s\n", (si4) (record_header->total_record_bytes - (REC_HDR_BYTES_m13 + REC_Sgmt_v11_DESCRIPTION_OFFSET_m13)), segment_description);
 			else
 				printf_m13("Segment Description: no entry\n");
 		} else {
@@ -506,6 +514,10 @@ tern    REC_show_Stat_type_m13(REC_HDR_m13 *record_header)
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Stat_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): Stat record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Stat_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		Stat = (REC_Stat_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 		if (Stat->minimum == REC_Stat_v10_MINIMUM_NO_ENTRY_m13)
 			printf_m13("Minimum: no entry\n");
@@ -560,6 +572,7 @@ tern	REC_show_EDFA_type_m13(REC_HDR_m13 *record_header)
 {
 	REC_EDFA_v10_m13	*edfa;
 	si1			*annotation;
+	si8			text_bytes;
 
 #ifdef FT_DEBUG_m13
 	G_push_function_m13();
@@ -567,11 +580,16 @@ tern	REC_show_EDFA_type_m13(REC_HDR_m13 *record_header)
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_EDFA_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): EDFA record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_EDFA_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		edfa = (REC_EDFA_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 		printf_m13("Duration %ld microseconds\n", edfa->duration);
 		annotation = (si1 *) edfa + REC_EDFA_v10_ANNOTATION_OFFSET_m13;
-		if (*annotation)
-			printf_m13("Annotation: %s\n", annotation);
+		text_bytes = (si8) record_header->total_record_bytes - (si8) (REC_HDR_BYTES_m13 + REC_EDFA_v10_ANNOTATION_OFFSET_m13);  // the text runs to the record's end
+		if (text_bytes > 0 && *annotation)
+			printf_m13("Annotation: %.*s\n", (si4) text_bytes, annotation);
 		else
 			printf_m13("Annotation: no entry\n");
 	}
@@ -603,8 +621,8 @@ tern	REC_show_Note_type_m13(REC_HDR_m13 *record_header)
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
 		if (record_header->total_record_bytes > REC_HDR_BYTES_m13) {
 			note_text = (si1 *) record_header + REC_HDR_BYTES_m13;
-			if (*note_text)
-				printf_m13("Text: %s\n", note_text);
+			if (*note_text)  // the text runs to the record's end
+				printf_m13("Text: %.*s\n", (si4) (record_header->total_record_bytes - REC_HDR_BYTES_m13), note_text);
 			else
 				printf_m13("Text: no entry\n");
 		} else {
@@ -613,14 +631,18 @@ tern	REC_show_Note_type_m13(REC_HDR_m13 *record_header)
 	}
 	// Version 1.1
 	else if (record_header->version_major == 1 && record_header->version_minor == 1) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Note_v11_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): Note record of %u bytes - version 1.1 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Note_v11_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		note = (REC_Note_v11_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 		if (note->end_time <= 0)  // covers zero & UUTC_NO_ENTRY_m13
 			printf_m13("End Time: no entry\n");
 		else
 			printf_m13("End Time: %ld\n", note->end_time);
 		note_text = (si1 *) ((ui1 *) note + REC_Note_v11_TEXT_OFFSET_m13);
-		if (*note_text)
-			printf_m13("Text: %s\n", note_text);
+		if (record_header->total_record_bytes > (ui4) (REC_HDR_BYTES_m13 + REC_Note_v11_TEXT_OFFSET_m13) && *note_text)  // the text runs to the record's end
+			printf_m13("Text: %.*s\n", (si4) (record_header->total_record_bytes - (REC_HDR_BYTES_m13 + REC_Note_v11_TEXT_OFFSET_m13)), note_text);
 		else
 			printf_m13("Text: no entry\n");
 	}
@@ -867,8 +889,16 @@ tern	REC_show_Seiz_type_m13(REC_HDR_m13 *record_header, void *level_header)  // 
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Seiz_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): Seiz record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Seiz_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		proc_globs = G_proc_globs_m13(level_header);  // (the record's session: its recording time offset)
 		Seiz = (REC_Seiz_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
+		if (Seiz->number_of_channels < 0 || (si8) record_header->total_record_bytes < (si8) (REC_HDR_BYTES_m13 + REC_Seiz_v10_BYTES_m13) + ((si8) Seiz->number_of_channels * (si8) REC_Seiz_v10_CHANNEL_BYTES_m13)) {  // the channels must fit
+			G_warning_message_m13("%s(): Seiz record of %u bytes - %d channel(s) do not fit\n", __FUNCTION__, record_header->total_record_bytes, Seiz->number_of_channels);
+			return_m13(TRUE_m13);
+		}
 		STR_time_m13(level_header, Seiz->latest_offset_time, time_str, TRUE_m13, FALSE_m13, FALSE_m13);
 		printf_m13("Latest Offset Time: %ld (oUTC), %ld (µUTC), %s\n", Seiz->latest_offset_time, Seiz->latest_offset_time + proc_globs->time_constants.recording_time_offset, time_str);
 		printf_m13("Number of Channels: %d\n", Seiz->number_of_channels);
@@ -896,26 +926,26 @@ tern	REC_show_Seiz_type_m13(REC_HDR_m13 *record_header, void *level_header)  // 
 			G_warning_message_m13("%s(): %d is an unrecognized Seiz onset code", __FUNCTION__, Seiz->onset_code);
 			break;
 		}
-		if (strlen(Seiz->marker_name_1))
+		if (*Seiz->marker_name_1)
 			mn1 = TRUE_m13;
-		if (strlen(Seiz->marker_name_2))
+		if (*Seiz->marker_name_2)
 			mn2 = TRUE_m13;
 		if (mn1 == TRUE_m13 && mn2 == TRUE_m13)
-			printf_m13("Marker Names: %s %s\n", Seiz->marker_name_1, Seiz->marker_name_2);
+			printf_m13("Marker Names: %.*s %.*s\n", REC_Seiz_v10_MARKER_NAME_BYTES_m13, Seiz->marker_name_1, REC_Seiz_v10_MARKER_NAME_BYTES_m13, Seiz->marker_name_2);
 		else if (mn1 == TRUE_m13)
-			printf_m13("Marker Name 1: %s\nMarker Name 2: no entry\n", Seiz->marker_name_1);
+			printf_m13("Marker Name 1: %.*s\nMarker Name 2: no entry\n", REC_Seiz_v10_MARKER_NAME_BYTES_m13, Seiz->marker_name_1);
 		else if (mn2 == TRUE_m13)
-			printf_m13("Marker Name 1: no_entry\nMarker Name 2: %s\n", Seiz->marker_name_2);
+			printf_m13("Marker Name 1: no_entry\nMarker Name 2: %.*s\n", REC_Seiz_v10_MARKER_NAME_BYTES_m13, Seiz->marker_name_2);
 		else
 			printf_m13("Marker Names: no_entry\n");
-		if (strlen(Seiz->annotation))
-			printf_m13("Annotation: %s\n", Seiz->annotation);
+		if (*Seiz->annotation)
+			printf_m13("Annotation: %.*s\n", REC_Seiz_v10_ANNOTATION_BYTES_m13, Seiz->annotation);
 		else
 			printf_m13("Annotation: no entry\n");
 		chans = (REC_Seiz_v10_CHANNEL_m13 *) ((ui1 *) Seiz + REC_Seiz_v10_CHANNELS_OFFSET_m13);
 		for (i = 0; i < Seiz->number_of_channels; ++i) {
-			if (strlen(chans[i].name))
-				printf_m13("Channel Name: %s\n", chans[i].name);
+			if (*chans[i].name)
+				printf_m13("Channel Name: %.*s\n", NAME_BYTES_m13, chans[i].name);
 			else
 				printf_m13("Channel Name: no entry\n");
 			STR_time_m13(level_header, chans[i].onset_time, time_str, TRUE_m13, FALSE_m13, FALSE_m13);
@@ -2450,8 +2480,8 @@ tern	REC_show_SyLg_type_m13(REC_HDR_m13 *record_header)
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
 		log_entry = (si1 *) record_header + REC_HDR_BYTES_m13;
-		if (*log_entry)
-			printf_m13("Log Entry:\n%s\n", log_entry);
+		if (record_header->total_record_bytes > REC_HDR_BYTES_m13 && *log_entry)  // the text runs to the record's end
+			printf_m13("Log Entry:\n%.*s\n", (si4) (record_header->total_record_bytes - REC_HDR_BYTES_m13), log_entry);
 		else
 			printf_m13("Log Entry: no entry\n");
 	}
@@ -2481,6 +2511,10 @@ tern	REC_show_NlxP_type_m13(REC_HDR_m13 *record_header)
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_NlxP_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): NlxP record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_NlxP_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		nlxp = (REC_NlxP_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 		printf_m13("Value: %u\n", nlxp->value);
 		printf_m13("Subport: %hhu\n", nlxp->subport);
@@ -2529,11 +2563,15 @@ tern    REC_show_Curs_type_m13(REC_HDR_m13 *record_header)
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Curs_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): Curs record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Curs_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		curs = (REC_Curs_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 		printf_m13("ID Number: %ld\n", curs->id_number);
 		printf_m13("Latency: %ld\n", curs->latency);
 		printf_m13("Value: %lf\n", curs->value);
-		printf_m13("Name: %s\n", curs->name);
+		printf_m13("Name: %.*s\n", REC_Curs_v10_NAME_BYTES_m13, curs->name);
 	}
 	// Unrecognized record version
 	else {
@@ -2619,6 +2657,10 @@ tern	REC_show_ESti_type_m13(REC_HDR_m13 *record_header)
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_ESti_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): ESti record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_ESti_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		esti = (REC_ESti_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 		printf_m13("Amplitude: %lf ", esti->amplitude);
 		switch (esti->amp_unit_code) {
@@ -2659,9 +2701,9 @@ tern	REC_show_ESti_type_m13(REC_HDR_m13 *record_header)
 				break;
 		}
 
-		printf_m13("Waveform: %s\n", esti->waveform);
-		printf_m13("Anode: %s\n", esti->anode);
-		printf_m13("Cathode: %s\n", esti->cathode);
+		printf_m13("Waveform: %.*s\n", REC_ESti_v10_WAVEFORM_BYTES_m13, esti->waveform);
+		printf_m13("Anode: %.*s\n", REC_ESti_v10_ANODE_BYTES_m13, esti->anode);
+		printf_m13("Cathode: %.*s\n", REC_ESti_v10_CATHODE_BYTES_m13, esti->cathode);
 	}
 	// Unrecognized record version
 	else {
@@ -2700,6 +2742,10 @@ tern	REC_show_CSig_type_m13(REC_HDR_m13 *record_header)
 	// Version 1.0 - unsigned
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
 		c10 = (REC_CSig_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
+		if (body_bytes < (si8) REC_CSig_v10_BYTES_m13) {
+			printf_m13("Body: %ld byte(s) - too short for a version 1.0 CSig (%d-byte fixed region)\n", (si8) body_bytes, REC_CSig_v10_BYTES_m13);
+			return_m13(TRUE_m13);
+		}
 		printf_m13("Target File UID: 0x%016lx\n", c10->target_file_UID);
 		REC_show_CSig_algorithms_m13(c10->digest_algorithm, c10->signature_algorithm, c10->digest_bytes, c10->signature_bytes, c10->public_key_bytes);
 		var = (ui1 *) c10 + REC_CSig_v10_VARIABLE_REGION_OFFSET_m13;
@@ -4504,11 +4550,15 @@ tern    REC_show_CSti_type_m13(REC_HDR_m13 *record_header)
 
 	// Version 1.0
 	if (record_header->version_major == 1 && record_header->version_minor == 0) {
+		if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_CSti_v10_BYTES_m13)) {  // a short body: never read past it
+			G_warning_message_m13("%s(): CSti record of %u bytes - version 1.0 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_CSti_v10_BYTES_m13));
+			return_m13(TRUE_m13);
+		}
 		csti = (REC_CSti_v10_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 		printf_m13("Stimulus Duration: %ld (usecs)\n", csti->stimulus_duration);
-		printf_m13("Task Type: %s\n", csti->task_type);
-		printf_m13("Stimulus Type: %s\n", csti->stimulus_type);
-		printf_m13("Patient Response: %s\n", csti->patient_response);
+		printf_m13("Task Type: %.*s\n", REC_CSti_v10_TASK_TYPE_BYTES_m13, csti->task_type);
+		printf_m13("Stimulus Type: %.*s\n", REC_CSti_v10_STIMULUS_TYPE_BYTES_m13, csti->stimulus_type);
+		printf_m13("Patient Response: %.*s\n", REC_CSti_v10_PATIENT_RESPONSE_BYTES_m13, csti->patient_response);
 	}
 	// Unrecognized record version
 	else {
@@ -4541,12 +4591,20 @@ void    REC_show_HFOc_type_m13(REC_HDR_m13 *record_header)
 			case 0:
 				break;
 			case 1:
+				if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_HFOc_v11_BYTES_m13)) {  // a short body: never read past it
+					G_warning_message_m13("%s(): HFOc record of %u bytes - version 1.1 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_HFOc_v11_BYTES_m13));
+					return;
+				}
 				hfoc_1 = (REC_HFOc_v11_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 				printf_m13("End Time: %ld\n", hfoc_1->end_time);
 				printf_m13("Start Frequency: %f\n", hfoc_1->start_frequency);
 				printf_m13("End Frequency: %f\n", hfoc_1->end_frequency);
 				break;
 			case 2:
+				if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_HFOc_v12_BYTES_m13)) {  // a short body: never read past it
+					G_warning_message_m13("%s(): HFOc record of %u bytes - version 1.2 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_HFOc_v12_BYTES_m13));
+					return;
+				}
 				hfoc_2 = (REC_HFOc_v12_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 				printf_m13("End Time: %ld\n", hfoc_2->end_time);
 				printf_m13("Start Frequency: %f\n", hfoc_2->start_frequency);
@@ -4556,6 +4614,10 @@ void    REC_show_HFOc_type_m13(REC_HDR_m13 *record_header)
 				printf_m13("Combinations: %f, %f, %f, %f\n", hfoc_2->combinations[0], hfoc_2->combinations[1], hfoc_2->combinations[2], hfoc_2->combinations[3]);
 				break;
 			case 3:
+				if (record_header->total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_HFOc_v13_BYTES_m13)) {  // a short body: never read past it
+					G_warning_message_m13("%s(): HFOc record of %u bytes - version 1.3 needs %d\n", __FUNCTION__, record_header->total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_HFOc_v13_BYTES_m13));
+					return;
+				}
 				hfoc_3 = (REC_HFOc_v13_m13 *) ((ui1 *) record_header + REC_HDR_BYTES_m13);
 				printf_m13("End Time: %ld\n", hfoc_3->end_time);
 				printf_m13("Start Frequency: %f\n", hfoc_3->start_frequency);
