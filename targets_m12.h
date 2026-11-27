@@ -9,8 +9,8 @@
 
 // Target OS Options: LINUX_m10, MACOS_m10, or WINDOWS_m10
 // Define one of these here
-// #define MACOS_m12
-#define LINUX_m12
+#define MACOS_m12
+// #define LINUX_m12
 // #define WINDOWS_m12
 
 #ifdef WINDOWS_m12
@@ -23,13 +23,6 @@
 		#define _GNU_SOURCE
 	#endif
 #endif
-
-
-//**********************************************************************************//
-//********************************  Include DHN Keys  ******************************//
-//**********************************************************************************//
-
-// #define DHNKEYS_d12
 
 
 //**********************************************************************************//
@@ -86,7 +79,7 @@
 //**********************************************************************************//
 
 // #define FN_DEBUG_m12  // uncomment to show entry into functions (and recompile medlib_m12.c)
-// #define AT_DEBUG_m12  // uncomment to use allocation tracking (and recompile medlib_m12.c)
+// #define AT_DEBUG_m12  // uncomment for debug behavior in allocation tracking (and recompile medlib_m12.c)
 
 
 #endif  // TARGETS_IN_m12
