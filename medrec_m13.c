@@ -110,7 +110,7 @@ si4	REC_fields_m13(FPS_m13 *fps, REC_HDR_m13 *record_header, REC_FIELD_m13 **fie
 {
 	static const si1	*names[REC_FIELDS_HEADER_N_m13 + 1] = { "type", "type_code", "version", "encryption_level", "start_time", "total_record_bytes", "record_CRC", "body" };
 	si1			*shown, *body, *body_end, *text, *texts[REC_FIELDS_HEADER_N_m13 + 1], strs[REC_FIELDS_HEADER_N_m13][TIME_STRING_BYTES_m13];
-	si1			hex_str[HEX_STR_BYTES_m13(CRC_BYTES_m13, 1)];
+	si1			hex_str[HEX_STR_BYTES_m13(CRC_BYTES_m13, 1)], not_shown[128];
 	si4			i, n_fields, err;
 	si8			len, text_bytes;
 	REC_FIELD_m13		*f;
@@ -144,8 +144,10 @@ si4	REC_fields_m13(FPS_m13 *fps, REC_HDR_m13 *record_header, REC_FIELD_m13 **fie
 	body_end = strstr(body, REC_SHOW_BODY_END_m13);
 	if (body_end != NULL)
 		*body_end = 0;
-	if (*body == 0)
-		body = "unrecognized record type or version\n";
+	if (*body == 0) {  // an unrecognized type or version, or a body the show refused
+		snprintf_m13(not_shown, (si4) sizeof(not_shown), "not shown: an unrecognized type or version, or a record too short for its version (%u bytes)\n", record_header->total_record_bytes);
+		body = not_shown;
+	}
 
 	// the header
 	if (record_header->type_code)

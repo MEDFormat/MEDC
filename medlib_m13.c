@@ -2414,7 +2414,7 @@ Sgmt_REC_m13	*G_build_Sgmt_records_m13(void *level_header, si4 search_mode, ui4 
 	si1			**seg_list, tmp_str[PATH_BYTES_m13], seg_name[SEG_NAME_BYTES_m13];
 	si1			*metadata_ext = NULL;  // (zeroed for gcc's flow analysis)
 	si4			n_segs, n_listed, seg_num, max_seg_num;
-	si8			i, j, data_len, n_recs, n_inds, seek_data_size, rec_bytes;
+	si8			i, j, data_len, n_recs, n_inds, seek_data_size, rec_bytes, need;
 	const si8		SEEK_THRESHOLD = 10;  // this factor is a guess, for now
 	SESS_m13		*sess;
 	SSR_m13			*ssr;
@@ -2422,6 +2422,7 @@ Sgmt_REC_m13	*G_build_Sgmt_records_m13(void *level_header, si4 search_mode, ui4 
 	SEG_m13			*seg;
 	FPS_m13			*ri_fps, *rd_fps, *md_fps;
 	REC_IDX_m13		*ri;
+	REC_HDR_m13		*rh;
 	Sgmt_REC_m13		*Sgmt_recs, *Sgmt_rec, *near_rec;
 	LH_m13			*lh;
 	PROC_GLOBS_m13		*pg;
@@ -2583,6 +2584,10 @@ Sgmt_REC_m13	*G_build_Sgmt_records_m13(void *level_header, si4 search_mode, ui4 
 							free(Sgmt_recs);
 							return_m13(NULL);
 						}
+						rh = (REC_HDR_m13 *) rd_fps->rec_data;
+						need = (si8) REC_HDR_BYTES_m13 + ((rh->version_major == 1 && rh->version_minor == 0) ? (si8) REC_Sgmt_v10_BYTES_m13 : (si8) REC_Sgmt_v11_BYTES_m13);
+						if (rec_bytes < need || (si8) rh->total_record_bytes < need)
+							break;  // a body short of its version: treated as a shortfall below
 						G_Sgmt_record_v11_m13(Sgmt_recs + i, (ui1 *) rd_fps->rec_data);
 						Sgmt_recs[i++].total_record_bytes = sizeof(Sgmt_REC_m13);  // discard description, if any
 					}
@@ -2591,8 +2596,12 @@ Sgmt_REC_m13	*G_build_Sgmt_records_m13(void *level_header, si4 search_mode, ui4 
 				ri = ri_fps->rec_inds;
 				for (i = 0, j = n_inds; i < n_segs && j--; ++ri) {
 					if (ri->type_code == REC_Sgmt_TYPE_CODE_m13) {
-						if (ri->file_offset + (si8) sizeof(Sgmt_REC_m13) > rd_fps->params.fp->len)
+						if (ri->file_offset < (si8) UH_BYTES_m13 || ri->file_offset + (si8) sizeof(Sgmt_REC_m13) > rd_fps->params.fp->len)
 							break;  // same bound as the seek leg: the in-memory copy ends at the open-time file length
+						rh = (REC_HDR_m13 *) (rd_fps->params.raw_data + ri->file_offset);
+						need = (si8) REC_HDR_BYTES_m13 + ((rh->version_major == 1 && rh->version_minor == 0) ? (si8) REC_Sgmt_v10_BYTES_m13 : (si8) REC_Sgmt_v11_BYTES_m13);
+						if (ri->file_offset + need > rd_fps->params.fp->len || (si8) rh->total_record_bytes < need)
+							break;  // a body short of its version: treated as a shortfall below
 						G_Sgmt_record_v11_m13(Sgmt_recs + i, rd_fps->params.raw_data + ri->file_offset);
 						Sgmt_recs[i++].total_record_bytes = sizeof(Sgmt_REC_m13);  // discard description, if any
 					}
@@ -4739,7 +4748,8 @@ si4  G_days_in_month_m13(si4 month, si4 year)
 tern	G_decrypt_metadata_m13(FPS_m13 *fps)
 {
 	si1				*encryption_2, *encryption_3;
-	si8				sec2_off, sec2_len;
+	si8				sec2_off, sec2_len, sec3_off;
+	si8				len;
 	tern				expected;
 	PROC_GLOBS_m13			*pg;
 	PASSWORD_DATA_m13		*pwd;
@@ -4758,14 +4768,24 @@ tern	G_decrypt_metadata_m13(FPS_m13 *fps)
 	uh = fps->uh;
 	sec2_off = METADATA_SECTION_2_OFFSET_m13;  // 1.1 geometry (section 2 moved; 1.0 files keep the original layout)
 	sec2_len = METADATA_SECTION_2_BYTES_m13;
+	sec3_off = METADATA_SECTION_3_OFFSET_m13;
 	if (MED_VER_1_0_m13(uh) == TRUE_m13) {  // handle MED 1.0
 		sec2_off = MED_10_METADATA_SECTION_2_OFFSET_m13;
 		sec2_len = MED_10_METADATA_SECTION_2_BYTES_m13;
+		sec3_off = MED_10_METADATA_SECTION_3_OFFSET_m13;
 		encryption_2 = (si1 *) uh + MED_10_METADATA_SECTION_2_ENCRYPTION_LEVEL_OFFSET_m13;
 		encryption_3 = (si1 *) uh + MED_10_METADATA_SECTION_3_ENCRYPTION_LEVEL_OFFSET_m13;
 	} else {
 		encryption_2 = &uh->metadata_section_2_encryption;
 		encryption_3 = &uh->metadata_section_3_encryption;
+	}
+	// the image holds every section read below: a short file (damaged, or a development version's) is refused
+	len = fps->params.raw_data_bytes;
+	if (fps->params.fp != NULL && fps->params.fp->len > 0 && fps->params.fp->len < len)
+		len = fps->params.fp->len;
+	if (len < sec3_off + (si8) METADATA_SECTION_3_BYTES_m13) {
+		G_set_error_m13(E_META_m13, "\"%s\" cannot be read: its metadata is %ld bytes, MED %hhu.%hhu's are %ld - the file is damaged, or a development version of MED 1.1 wrote it", fps->path, len, uh->MED_version_major, uh->MED_version_minor, sec3_off + (si8) METADATA_SECTION_3_BYTES_m13);
+		return_m13(FALSE_m13);
 	}
 	// no early return when both sections are in the clear: time constants are published below from
 	// section 3 whatever its encryption (the decrypt blocks below skip NO_ENCRYPTION_m13)
@@ -4789,7 +4809,7 @@ tern	G_decrypt_metadata_m13(FPS_m13 *fps)
 	// decrypt section 3 (this fps's own data - per-thread, not shared)
 	if (*encryption_3 > NO_ENCRYPTION_m13) {  // natively & currently encrypted
 		if (pwd->access_level >= *encryption_3) {
-			if (AES_crypt_unit_m13(uh, pwd, *encryption_3, fps->params.raw_data + ((MED_VER_1_0_m13(uh) == TRUE_m13) ? MED_10_METADATA_SECTION_3_OFFSET_m13 : METADATA_SECTION_3_OFFSET_m13), METADATA_SECTION_3_BYTES_m13, FALSE_m13, XTS_DOMAIN_SECTION_m13, uh->file_UID, 3) == FALSE_m13)
+			if (AES_crypt_unit_m13(uh, pwd, *encryption_3, fps->params.raw_data + sec3_off, METADATA_SECTION_3_BYTES_m13, FALSE_m13, XTS_DOMAIN_SECTION_m13, uh->file_UID, 3) == FALSE_m13)
 				return_m13(FALSE_m13);
 			*encryption_3 = -(*encryption_3);  // mark as currently decrypted
 		}
@@ -4805,7 +4825,7 @@ tern	G_decrypt_metadata_m13(FPS_m13 *fps)
 			if (*encryption_3 > NO_ENCRYPTION_m13) {  // still encrypted (no access, e.g. L1 password) => constants CANNOT be set
 				pg->time_constants.set = FALSE_m13;  // leave init defaults; times will be shown obfuscated (see STR_time_m13())
 			} else {  // section 3 available => populate from metadata
-				section_3 = &fps->metadata->section_3;
+				section_3 = (METADATA_SECTION_3_m13 *) (fps->params.raw_data + sec3_off);  // (a MED 1.0 image is re-based to 1.1 after this call)
 				pg->time_constants.recording_time_offset = section_3->recording_time_offset;
 				pg->time_constants.standard_UTC_offset = section_3->standard_UTC_offset;
 				strncpy_m13(pg->time_constants.standard_timezone_acronym, section_3->standard_timezone_acronym, TIMEZONE_ACRONYM_BYTES_m13 - 1);
@@ -4864,6 +4884,8 @@ tern	(G_decrypt_records_m13)(FPS_m13 *fps, ...)  // varargs (fps == NULL): REC_H
 	end = (fps != NULL) ? (ui1 *) fps->params.raw_data + fps->params.raw_data_bytes : NULL;
 	for (i = 0; i < n_records; ++i) {
 		if (end != NULL && ((ui1 *) rh + REC_HDR_BYTES_m13 > end || (ui1 *) rh + rh->total_record_bytes > end))
+			break;
+		if (rh->total_record_bytes < (ui4) REC_HDR_BYTES_m13)  // a size smaller than a header: damage
 			break;
 		if (rh->encryption_level > NO_ENCRYPTION_m13) {
 			if (pwd->access_level >= rh->encryption_level || rh->total_record_bytes == (ui4) REC_HDR_BYTES_m13) {  // (a record with no body is clear to every reader)
@@ -15969,7 +15991,7 @@ tern	G_rates_vary_m13(SESS_m13 *sess)
 
 CHAN_m13	*(G_read_channel_m13)(CHAN_m13 *chan, SLICE_m13 *slice, ...)  // varargs(chan == NULL): si1 *chan_path, void *parent, ui8 lh_flags, si1 *password
 {
-	tern				open_chan, free_chan, threading, r_val;
+	tern				open_chan, free_chan, threading, r_val, recs_read;
 	si1 				*chan_path, *password;
 	si1 				num_str[sizeof(pstr)] = {0};  // a pstr\'s size, zeroed: STR_fixed_width_int_m13() tag-sniffs its output arg - see its CALLER CONTRACT note
 	ui8 				flags;
@@ -16113,8 +16135,12 @@ CHAN_m13	*(G_read_channel_m13)(CHAN_m13 *chan, SLICE_m13 *slice, ...)  // vararg
 	if (null_segment_cnt == n_segs) {
 		free(jobs);
 		free(rmis);
-		if (chan->flags & LH_READ_CHAN_RECS_MASK_m13)
-			G_read_records_m13((LH_m13 *) chan, slice, 0);
+		if ((chan->flags & LH_READ_CHAN_RECS_MASK_m13) && chan->rec_inds_fps && chan->rec_data_fps)
+			if (G_read_records_m13((LH_m13 *) chan, slice, 0) == (si8) FALSE_m13) {  // records that cannot be read fail the read
+				if (free_chan == TRUE_m13)
+					G_free_channel_m13(chan);
+				return_m13(NULL);
+			}
 		if (chan->parent == NULL || ((LH_m13 *) chan->parent)->type_code != SESS_TYPE_CODE_m13) {  // (a session's read says so for all its channels)
 			if (n_segs == 1)
 				G_warning_message_m13("channel %s: segment %d is not on this volume: no samples read\n", chan->name, slice->start_seg_num);
@@ -16146,15 +16172,17 @@ CHAN_m13	*(G_read_channel_m13)(CHAN_m13 *chan, SLICE_m13 *slice, ...)  // vararg
 	}
 	
 	// read channel records
-	if (chan->flags & LH_READ_CHAN_RECS_MASK_m13)
-		G_read_records_m13((LH_m13 *) chan, slice, 0);
+	recs_read = TRUE_m13;
+	if ((chan->flags & LH_READ_CHAN_RECS_MASK_m13) && chan->rec_inds_fps && chan->rec_data_fps)
+		if (G_read_records_m13((LH_m13 *) chan, slice, 0) == (si8) FALSE_m13)
+			recs_read = FALSE_m13;  // records that cannot be read fail the read (after its segments' threads)
 
 	// wait for segment threads
 	if (threading == TRUE_m13)
 		r_val = PROC_jobs_wait_m13(jobs, n_segs);
 
 	// check results
-	if (r_val == FALSE_m13) {
+	if (r_val == FALSE_m13 || recs_read == FALSE_m13) {
 		for (i = 0, j = seg_idx; i < n_segs; ++i, ++j)  // a segment this read opened (a NULL slot) keeps its slot: nothing else holds it
 			if (jobs[i].skip != TRUE_m13 && chan->segs[j] == NULL && rmis[i].MED_struct != NULL)
 				chan->segs[j] = (SEG_m13 *) rmis[i].MED_struct;
@@ -16838,7 +16866,8 @@ ENTER_ASCII_PASSWORD_RETRY_1_m13:
 si8 G_read_records_m13(void *level_header, SLICE_m13 *slice, ...)  // varags(level->type_code == SSR_TYPE_CODE_m13): si4 seg_num
 {
 	tern		sort;
-	si8		start_idx, end_idx, n_recs, bytes_to_read, offset, last_rec_offset;
+	ui1		*rp, *end;
+	si8		i, start_idx, end_idx, n_recs, bytes_to_read, offset, last_rec_offset;
 	LH_m13		*lh;
 	FPS_m13		*ri_fps, *rd_fps;
 	REC_HDR_m13	*rh;
@@ -17011,6 +17040,21 @@ si8 G_read_records_m13(void *level_header, SLICE_m13 *slice, ...)  // varags(lev
 				--n_recs;  // body not fully flushed yet
 		}
 		rd_fps->n_items = n_recs;
+	}
+
+	// the records chain within the bytes read: a record that does not fit is damage
+	rp = (ui1 *) rd_fps->rec_data;
+	end = rp + bytes_to_read;
+	if (end > (ui1 *) rd_fps->params.raw_data + rd_fps->params.raw_data_bytes)
+		end = (ui1 *) rd_fps->params.raw_data + rd_fps->params.raw_data_bytes;
+	for (i = 0; i < n_recs; ++i, rp += ((REC_HDR_m13 *) rp)->total_record_bytes) {
+		if (rp + REC_HDR_BYTES_m13 > end || ((REC_HDR_m13 *) rp)->total_record_bytes < (ui4) REC_HDR_BYTES_m13 || rp + ((REC_HDR_m13 *) rp)->total_record_bytes > end) {
+			si1	dir[PATH_BYTES_m13];
+
+			G_set_error_m13(E_REC_m13, "the record data file \"%s\" is damaged: its record at byte %ld does not fit the bytes read. To repair it, run:\n    repair_MED \"%s\"", rd_fps->path, offset + (si8) (rp - (ui1 *) rd_fps->rec_data), G_repair_dir_m13(rd_fps->path, dir));
+			rd_fps->n_items = 0;
+			return_m13((si8) FALSE_m13);
+		}
 	}
 
 	return_m13(n_recs);
@@ -17219,7 +17263,11 @@ SEG_m13	*(G_read_segment_m13)(SEG_m13 *seg, SLICE_m13 *slice, ...)  // varargs(s
 	if (seg->flags & LH_READ_SEG_RECS_MASK_m13)
 		if (seg->rec_inds_fps && seg->rec_data_fps)
 			if (inactive_ref == FALSE_m13)  // don't read records either
-				G_read_records_m13((LH_m13 *) seg, slice);
+				if (G_read_records_m13((LH_m13 *) seg, slice) == (si8) FALSE_m13) {  // records that cannot be read fail the segment's read
+					if (free_seg == TRUE_m13)
+						G_free_segment_m13(seg);
+					return_m13(NULL);
+				}
 
 	return_m13(seg);
 }
@@ -17257,7 +17305,7 @@ pthread_rval_m13	G_read_segment_thread_m13(void *ptr)
 
 SESS_m13	*G_read_session_m13(SESS_m13 *sess, SLICE_m13 *slice, ...)  // varargs(sess == NULL): void *file_list, si4 list_len, ui8 lh_flags, si1 *password, si1 *index_channel_name
 {
-	tern				open_sess, free_sess, threading, calculate_channel_indices, r_val;
+	tern				open_sess, free_sess, threading, calculate_channel_indices, r_val, recs_read;
 	si1 				*password, *index_channel_name;
 	ui8 				flags;
 	si4 				i, j, list_len, seg_idx, n_chans, search_mode, n_segs;
@@ -17348,13 +17396,18 @@ SESS_m13	*G_read_session_m13(SESS_m13 *sess, SLICE_m13 *slice, ...)  // varargs(
 	}
 	
 	// set inactive reference flags; the read's return is not assigned (may be NULL): the channel
-	// struct is the session's either way
+	// struct is the session's either way - but records that cannot be read fail the read
 	pg = G_proc_globs_m13(sess);
 	chan = pg->current_session.index_channel;
 	if ((chan->flags & LH_CHAN_ACTIVE_m13) == 0) {
 		if (chan->flags & LH_READ_SEG_DATA_MASK_m13) {
 			chan->flags |= LH_IDX_CHAN_INACTIVE_m13;
-			G_read_channel_m13(chan, slice);  // just slice read metadata & time series indices (probably already read)
+			if (G_read_channel_m13(chan, slice) == NULL && G_error_code_m13() == E_REC_m13) {  // just slice read metadata & time series indices (probably already read)
+				chan->flags &= ~LH_IDX_CHAN_INACTIVE_m13;
+				if (free_sess == TRUE_m13)
+					G_free_session_m13(sess);
+				return_m13(NULL);
+			}
 			chan->flags &= ~LH_IDX_CHAN_INACTIVE_m13;
 		}
 	}
@@ -17464,12 +17517,14 @@ SESS_m13	*G_read_session_m13(SESS_m13 *sess, SLICE_m13 *slice, ...)  // varargs(
 	}
 	
 	// read session records: its pair is opened here when asked & not yet open (records asked after the
-	// open are caught)
+	// open are caught); records that cannot be read fail the read (after its channels' threads)
+	recs_read = TRUE_m13;
 	if (sess->flags & LH_READ_SESS_RECS_MASK_m13) {
 		if (sess->rec_inds_fps == NULL || sess->rec_data_fps == NULL)
 			G_open_records_m13((LH_m13 *) sess);
 		if (sess->rec_inds_fps && sess->rec_data_fps)
-			G_read_records_m13((LH_m13 *) sess, slice);
+			if (G_read_records_m13((LH_m13 *) sess, slice) == (si8) FALSE_m13)
+				recs_read = FALSE_m13;
 	}
 
 	// read segmented session records
@@ -17482,7 +17537,8 @@ SESS_m13	*G_read_session_m13(SESS_m13 *sess, SLICE_m13 *slice, ...)  // varargs(
 		if (ssr && ssr->rec_inds_fps && ssr->rec_data_fps)
 			for (i = slice->start_seg_num, j = seg_idx; i <= slice->end_seg_num; ++i, ++j)
 				if (ssr->rec_inds_fps[j] && ssr->rec_data_fps[j])
-					G_read_records_m13((LH_m13 *) ssr, slice, i);
+					if (G_read_records_m13((LH_m13 *) ssr, slice, i) == (si8) FALSE_m13)
+						recs_read = FALSE_m13;
 	}
 
 	// wait for channel threads
@@ -17490,7 +17546,7 @@ SESS_m13	*G_read_session_m13(SESS_m13 *sess, SLICE_m13 *slice, ...)  // varargs(
 		r_val = PROC_jobs_wait_m13(jobs, n_chans);
 
 	// check results
-	if (r_val == FALSE_m13) {
+	if (r_val == FALSE_m13 || recs_read == FALSE_m13) {
 		if (free_sess == TRUE_m13)
 			G_free_session_m13(sess);
 		free(jobs);
@@ -23187,7 +23243,7 @@ tern	G_show_proc_globs_m13(void *level_header)
 
 tern	G_show_records_m13(FPS_m13 *rec_data_fps, si4 *record_filters)
 {
-	ui1		*ui1_p;
+	ui1		*ui1_p, *end;
 	si8		i, n_recs, r_cnt;
 	REC_HDR_m13	*rh;
 	
@@ -23219,8 +23275,15 @@ tern	G_show_records_m13(FPS_m13 *rec_data_fps, si4 *record_filters)
 	
 	n_recs = rec_data_fps->n_items;
 	ui1_p = rec_data_fps->rec_data;
+	end = (ui1 *) rec_data_fps->params.raw_data + rec_data_fps->params.raw_data_bytes;
 	for (i = r_cnt = 0; i < n_recs; ++i) {
 		rh = (REC_HDR_m13 *) ui1_p;
+		if (ui1_p + REC_HDR_BYTES_m13 > end || rh->total_record_bytes < (ui4) REC_HDR_BYTES_m13 || ui1_p + rh->total_record_bytes > end) {  // a record that does not fit: damage
+			si1	dir[PATH_BYTES_m13];
+
+			G_set_error_m13(E_REC_m13, "the record data file \"%s\" is damaged: its record %ld of %ld does not fit the bytes read. To repair it, run:\n    repair_MED \"%s\"", rec_data_fps->path, i + 1, n_recs, G_repair_dir_m13(rec_data_fps->path, dir));
+			return_m13(FALSE_m13);
+		}
 		if (G_include_record_m13(rh->type_code, record_filters) == TRUE_m13)
 			REC_show_record_m13(rec_data_fps, rh, ++r_cnt);
 		ui1_p += rh->total_record_bytes;
@@ -24276,10 +24339,25 @@ tern	G_sort_records_m13(FPS_m13 *ri_fps, FPS_m13 *rd_fps)
 
 	// read in full files ("r+" only when rewriting: read-only media can still be sorted in memory)
 	ri_data = rd_data = sorted_rd_data = NULL;
-	rd_fp = NULL;
-	ri_fp = fopen_m13(ri_fps->path, (write_sorted == TRUE_m13) ? "r+f" : "rf");
-	if (ri_fp != NULL)
-		rd_fp = fopen_m13(rd_fps->path, (write_sorted == TRUE_m13) ? "r+f" : "rf");
+	ri_fp = rd_fp = NULL;
+	if (write_sorted == TRUE_m13) {  // files that cannot be opened for writing (read-only media) are sorted in memory
+		G_push_behavior_m13(RETURN_QUIETLY_m13);
+		ri_fp = fopen_m13(ri_fps->path, "r+f");
+		if (ri_fp != NULL)
+			rd_fp = fopen_m13(rd_fps->path, "r+f");
+		G_pop_behavior_m13();
+		if (rd_fp == NULL) {
+			if (ri_fp != NULL)
+				fclose_m13(ri_fp);
+			ri_fp = NULL;
+			write_sorted = FALSE_m13;
+		}
+	}
+	if (ri_fp == NULL) {
+		ri_fp = fopen_m13(ri_fps->path, "rf");
+		if (ri_fp != NULL)
+			rd_fp = fopen_m13(rd_fps->path, "rf");
+	}
 	if (ri_fp == NULL || rd_fp == NULL)
 		goto G_SORT_RECORDS_FAIL_m13;
 	ri_len = ri_fp->len;
@@ -24331,6 +24409,13 @@ tern	G_sort_records_m13(FPS_m13 *ri_fps, FPS_m13 *rd_fps)
 	ri = inds;
 	sorted_rd_offset = UH_BYTES_m13;
 	for (i = n_recs; i--; ++ri) {
+		if (ri->file_offset < (si8) UH_BYTES_m13 || ri->file_offset + (si8) REC_HDR_BYTES_m13 > rd_len || ((REC_HDR_m13 *) (rd_data + ri->file_offset))->total_record_bytes < (ui4) REC_HDR_BYTES_m13 ||
+		    ri->file_offset + (si8) ((REC_HDR_m13 *) (rd_data + ri->file_offset))->total_record_bytes > rd_len || sorted_rd_offset + (si8) ((REC_HDR_m13 *) (rd_data + ri->file_offset))->total_record_bytes > rd_len) {  // a record that does not fit: damage
+			si1	dir[PATH_BYTES_m13];
+
+			G_set_error_m13(E_REC_m13, "the record data file \"%s\" is damaged: its record at byte %ld does not fit the file. To repair it, run:\n    repair_MED \"%s\"", rd_fps->path, (si8) ri->file_offset, G_repair_dir_m13(rd_fps->path, dir));
+			goto G_SORT_RECORDS_FAIL_m13;
+		}
 		old_rh = (REC_HDR_m13 *) (rd_data + ri->file_offset);  // indices sorted by start time; old offsets intact & used here
 		new_rh = (REC_HDR_m13 *) (sorted_rd_data + sorted_rd_offset);
 		memcpy(new_rh, old_rh, old_rh->total_record_bytes);
@@ -24350,6 +24435,8 @@ tern	G_sort_records_m13(FPS_m13 *ri_fps, FPS_m13 *rd_fps)
 		ri->file_offset = sorted_rd_offset;  // update index to new offset
 		sorted_rd_offset += old_rh->total_record_bytes;
 	}
+	if (sorted_rd_offset < rd_len)  // bytes no index entry covers (damage): zeroed, not left as the allocator's
+		memset((void *) (sorted_rd_data + sorted_rd_offset), 0, (size_t) (rd_len - sorted_rd_offset));
 	if (stuck == TRUE_m13 && write_sorted == TRUE_m13) {
 		write_sorted = FALSE_m13;
 		G_warning_message_m13("%s(): \"%s\" is out of time order & holds encrypted records this open has no key for: sorted for this read only, the file left as it is\n", __FUNCTION__, rd_fps->path);
@@ -27406,6 +27493,10 @@ tern	G_update_MED_type_m13(void *level_header, const si1 *path, REKEY_CTX_m13 *r
 				if (r_rh.type_code == REC_Sgmt_TYPE_CODE_m13) {
 					if (r_rh.version_major == 1 && r_rh.version_minor == 0) {
 						// update structure
+						if (r_rh.total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Sgmt_v10_BYTES_m13)) {  // a body short of its version
+							G_warning_message_m13("%s(): record %ld of \"%s\" is damaged (a Sgmt 1.0 record of %u bytes - its version needs %d) => file pair not updated\n", __FUNCTION__, (si8) i, rd_path, r_rh.total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Sgmt_v10_BYTES_m13));
+							goto UPDATE_MED_TYPE_FAIL_m13;
+						}
 						Sgmt_v10 = *((REC_Sgmt_v10_m13 *) (r_rd + REC_HDR_BYTES_m13));  // copy
 						Sgmt_v11 = (REC_Sgmt_v11_m13 *) ((ui1 *) w_rh + REC_HDR_BYTES_m13);  // pointer
 						Sgmt_v11->end_time = Sgmt_v10.end_time;
@@ -27416,6 +27507,10 @@ tern	G_update_MED_type_m13(void *level_header, const si1 *path, REKEY_CTX_m13 *r
 						text_bytes = (si8) (r_rh.total_record_bytes - (REC_HDR_BYTES_m13 + REC_Sgmt_v10_BYTES_m13));
 						if (text_bytes) {
 							text = (si1 *) (r_rd + REC_HDR_BYTES_m13 + REC_Sgmt_v10_BYTES_m13);
+							if ((si8) strnlen(text, (size_t) text_bytes) == text_bytes) {  // no terminal zero within the record
+								G_warning_message_m13("%s(): record %ld of \"%s\" is damaged (its text has no terminal zero) => file pair not updated\n", __FUNCTION__, (si8) i, rd_path);
+								goto UPDATE_MED_TYPE_FAIL_m13;
+							}
 							text_bytes = strlen(text) + 1;  // account for terminal zero
 						}
 						body_bytes = REC_Sgmt_v11_BYTES_m13;
@@ -27437,6 +27532,10 @@ tern	G_update_MED_type_m13(void *level_header, const si1 *path, REKEY_CTX_m13 *r
 						text_bytes = (si8) (r_rh.total_record_bytes - REC_HDR_BYTES_m13);
 						if (text_bytes) {
 							text = (si1 *) r_rd + REC_HDR_BYTES_m13;
+							if ((si8) strnlen(text, (size_t) text_bytes) == text_bytes) {  // no terminal zero within the record
+								G_warning_message_m13("%s(): record %ld of \"%s\" is damaged (its text has no terminal zero) => file pair not updated\n", __FUNCTION__, (si8) i, rd_path);
+								goto UPDATE_MED_TYPE_FAIL_m13;
+							}
 							text_bytes = strlen(text) + 1;  // account for terminal zero
 						}
 						body_bytes = text_bytes;
@@ -27448,12 +27547,20 @@ tern	G_update_MED_type_m13(void *level_header, const si1 *path, REKEY_CTX_m13 *r
 					}
 					// Note version 1.1
 					else if (r_rh.version_major == 1 && r_rh.version_minor == 1) {
+						if (r_rh.total_record_bytes < (ui4) (REC_HDR_BYTES_m13 + REC_Note_v11_BYTES_m13)) {  // a body short of its version
+							G_warning_message_m13("%s(): record %ld of \"%s\" is damaged (a Note 1.1 record of %u bytes - its version needs %d) => file pair not updated\n", __FUNCTION__, (si8) i, rd_path, r_rh.total_record_bytes, (si4) (REC_HDR_BYTES_m13 + REC_Note_v11_BYTES_m13));
+							goto UPDATE_MED_TYPE_FAIL_m13;
+						}
 						r_Note_v11 = *((REC_Note_v11_m13 *) (r_rd + REC_HDR_BYTES_m13));  // copy
 						w_Note_v11 = (REC_Note_v11_m13 *) ((ui1 *) w_rh + REC_HDR_BYTES_m13);  // pointer
 						*w_Note_v11 = r_Note_v11;
 						text_bytes = (si8) (r_rh.total_record_bytes - (REC_HDR_BYTES_m13 + REC_Note_v11_BYTES_m13));
 						if (text_bytes) {
 							text = (si1 *) r_rd + REC_HDR_BYTES_m13 + REC_Note_v11_BYTES_m13;
+							if ((si8) strnlen(text, (size_t) text_bytes) == text_bytes) {  // no terminal zero within the record
+								G_warning_message_m13("%s(): record %ld of \"%s\" is damaged (its text has no terminal zero) => file pair not updated\n", __FUNCTION__, (si8) i, rd_path);
+								goto UPDATE_MED_TYPE_FAIL_m13;
+							}
 							text_bytes = strlen(text) + 1;  // account for terminal zero
 						}
 						body_bytes = REC_Note_v11_BYTES_m13;
@@ -27473,6 +27580,10 @@ tern	G_update_MED_type_m13(void *level_header, const si1 *path, REKEY_CTX_m13 *r
 						text_bytes = (si8) (r_rh.total_record_bytes - REC_HDR_BYTES_m13);
 						if (text_bytes) {
 							text = (si1 *) r_rd + REC_HDR_BYTES_m13;
+							if ((si8) strnlen(text, (size_t) text_bytes) == text_bytes) {  // no terminal zero within the record
+								G_warning_message_m13("%s(): record %ld of \"%s\" is damaged (its text has no terminal zero) => file pair not updated\n", __FUNCTION__, (si8) i, rd_path);
+								goto UPDATE_MED_TYPE_FAIL_m13;
+							}
 							text_bytes = strlen(text) + 1;  // account for terminal zero
 						}
 						body_bytes = text_bytes;
@@ -28720,6 +28831,8 @@ tern	G_validate_record_data_CRCs_m13(FPS_m13 *fps)
 	// record has not arrived yet
 	end = (ui1 *) fps->params.raw_data + fps->params.raw_data_bytes;
 	for (i = fps->n_items; i-- && (ui1 *) rh + REC_HDR_BYTES_m13 <= end && (ui1 *) rh + rh->total_record_bytes <= end;) {
+		if (rh->total_record_bytes < (ui4) REC_HDR_BYTES_m13)  // a size smaller than a header: damage
+			return_m13(FALSE_m13);
 
 		if (CRC_judge_m13(crc_vfn, (ui1 *) rh + REC_HDR_CRC_START_OFFSET_m13, rh->total_record_bytes - REC_HDR_CRC_START_OFFSET_m13, rh->record_CRC) == FALSE_m13)
 			return_m13(FALSE_m13);
@@ -55929,6 +56042,10 @@ si8	FPS_bytes_for_items_m13(FPS_m13 *fps, si8 *n_items, si8 offset)
 		case REC_DATA_TYPE_CODE_m13:
 			rh = (REC_HDR_m13 *) fps->rec_data;
 			for (i = 0; i < tmp_items; ++i) {
+				if (max_bytes - n_bytes < (si8) REC_HDR_BYTES_m13 || rh->total_record_bytes < (ui4) REC_HDR_BYTES_m13) {  // a header past the bytes read, or damage
+					tmp_items = i;
+					break;
+				}
 				entry_size = (si8) rh->total_record_bytes;
 				n_bytes += (si8) entry_size;
 				if (n_bytes > max_bytes) {
